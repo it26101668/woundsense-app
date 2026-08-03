@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WoundSense - My Wound</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#1a3a6b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">Wound<span>Sense</span></div>
+  <div class="user-badge">
+    <button id="logout-btn" class="logout-btn">Log out</button>
+  </div>
+  <div class="connection-status" id="conn-status">
+    <span class="dot"></span> Connecting...
+  </div>
+</header>
+
+<main class="view">
+  <div class="patient-detail-card">
+    <h2 id="patient-detail-name">Loading...</h2>
+
+    <div class="offline-banner hidden" id="offline-banner">
+      ⚠️ Device hasn't reported in a while — last reading was <span id="offline-time"></span>. Check your device is charged and connected.
+    </div>
+
+    <div id="patient-status-banner" class="status-banner status-normal">
+      <span id="patient-status-text">All readings normal</span>
+    </div>
+
+    <div id="call-doctor-box" class="call-doctor-box hidden">
+      <p>Your readings suggest you should contact your doctor now.</p>
+      <a href="tel:+94112345678" class="call-btn">📞 Call Your Doctor</a>
+    </div>
+
+    <div class="metrics-grid">
+      <div class="metric-box">
+        <p class="metric-label">Wound Temp</p>
+        <p class="metric-value" id="m-temp">--</p>
+        <p class="metric-unit">°C</p>
+      </div>
+      <div class="metric-box">
+        <p class="metric-label">Moisture</p>
+        <p class="metric-value" id="m-moisture">--</p>
+        <p class="metric-unit">%</p>
+      </div>
+      <div class="metric-box">
+        <p class="metric-label">SpO2</p>
+        <p class="metric-value" id="m-spo2">--</p>
+        <p class="metric-unit">%</p>
+      </div>
+      <div class="metric-box">
+        <p class="metric-label">Heart Rate</p>
+        <p class="metric-value" id="m-hr">--</p>
+        <p class="metric-unit">bpm</p>
+      </div>
+    </div>
+
+    <div class="battery-row">
+      <span>Battery</span>
+      <div class="battery-bar"><div class="battery-fill" id="battery-fill"></div></div>
+      <span id="battery-pct">--%</span>
+    </div>
+    <div class="battery-warning hidden" id="battery-warning">
+      🔋 Battery getting low — please charge your device soon
+    </div>
+
+    <p class="last-updated" id="last-updated">Waiting for first reading...</p>
+  </div>
+
+  <div class="notif-permission" id="notif-permission-box">
+    <p>Enable browser notifications to get alerted instantly if a threshold is crossed.</p>
+    <button id="enable-notif-btn">Enable Notifications</button>
+  </div>
+</main>
+
+<div id="toast-container"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="patient.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/service-worker.js').catch(() => {});
+    });
+  }
+</script>
+</body>
+</html>

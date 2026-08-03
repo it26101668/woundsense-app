@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WoundSense - Login</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#1a3a6b">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+  background: linear-gradient(135deg, #1a3a6b 0%, #0d2550 100%);
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.login-card {
+  background: #fff;
+  border-radius: 16px;
+  padding: 36px 32px;
+  width: 100%;
+  max-width: 380px;
+  box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+}
+.brand {
+  text-align: center;
+  font-size: 26px;
+  font-weight: 700;
+  color: #0d2550;
+  margin-bottom: 4px;
+}
+.brand span { color: #2e6ab5; }
+.subtitle {
+  text-align: center;
+  font-size: 13px;
+  color: #5f6a80;
+  margin-bottom: 28px;
+}
+.field { margin-bottom: 16px; }
+.field label {
+  display: block;
+  font-size: 13px;
+  color: #2a4a7a;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.field input {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1.5px solid #dbe4f2;
+  border-radius: 8px;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.field input:focus { border-color: #2e6ab5; }
+.login-btn {
+  width: 100%;
+  background: #1a3a6b;
+  color: #fff;
+  border: none;
+  padding: 13px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 8px;
+}
+.login-btn:hover { background: #0d2550; }
+.error-msg {
+  background: #fbe3e2;
+  color: #a32d2d;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 16px;
+  display: none;
+}
+.demo-accounts {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid #eef2f8;
+  font-size: 12px;
+  color: #8895ab;
+}
+.demo-accounts p { margin-bottom: 6px; }
+.demo-accounts code {
+  background: #eef2f8;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: #1a3a6b;
+}
+</style>
+</head>
+<body>
+
+<div class="login-card">
+  <div class="brand">Wound<span>Sense</span></div>
+  <p class="subtitle">Sign in to your dashboard</p>
+
+  <div class="error-msg" id="error-msg"></div>
+
+  <form id="login-form">
+    <div class="field">
+      <label for="username">Username</label>
+      <input type="text" id="username" autocomplete="username" required>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input type="password" id="password" autocomplete="current-password" required>
+    </div>
+    <button type="submit" class="login-btn">Sign In</button>
+  </form>
+
+  <div class="demo-accounts">
+    <p><strong>Demo accounts for testing:</strong></p>
+    <p>Doctor: <code>doctor</code> / <code>doctor123</code></p>
+    <p>Patient: <code>patient1</code> / <code>patient123</code></p>
+  </div>
+</div>
+
+<script>
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const username = document.getElementById('username').value;
+  const password = document.getElementById('password').value;
+  const errorBox = document.getElementById('error-msg');
+
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ username, password })
+    });
+    const data = await res.json();
+
+    if (res.ok) {
+      window.location.href = data.role === 'doctor' ? '/doctor.html' : '/patient.html';
+    } else {
+      errorBox.textContent = data.error || 'Login failed';
+      errorBox.style.display = 'block';
+    }
+  } catch (err) {
+    errorBox.textContent = 'Could not reach server. Is it running?';
+    errorBox.style.display = 'block';
+  }
+});
+</script>
+</body>
+</html>
