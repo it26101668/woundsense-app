@@ -1,5 +1,5 @@
 // WoundSense Backend Server
-// Receives sensor data from ESP32-S3, stores it in memory, pushes live
+// Receives sensor data from ESP32, stores it in memory, pushes live
 // updates via Socket.io, and enforces role-based login (doctor / patient)
 
 const express = require('express');
@@ -26,13 +26,9 @@ const sessionMiddleware = session({
 });
 app.use(sessionMiddleware);
 
-// Share session data with Socket.io so we know who's connected
 io.engine.use(sessionMiddleware);
 
 // ---------- USERS (in-memory) ----------
-// Passwords are hashed, never stored as plain text.
-// In a real deployment these would live in a database, not this array.
-
 const users = [
   {
     username: 'doctor',
@@ -75,7 +71,14 @@ const THRESHOLDS = {
   tempWarning: 37.8,
   tempCritical: 38.5,
   moistureWarning: 60,
-  moistureCritical: 80
+  moistureCritical: 80,
+
+  // NEW - instant override thresholds. If a single RAW reading (not the
+  // rolling average) is this extreme, skip the averaging delay entirely
+  // and go straight to Critical. A genuinely dangerous single reading
+  // should never have to wait ~60-75 seconds for the average to catch up.
+  tempInstantCritical: 39.5,
+  moistureInstantCritical: 95
 };
 
 // Rolling average window per patient (in memory, resets on server restart)
@@ -92,7 +95,17 @@ function updateRollingAverage(patientId, newTemp) {
   return sum / ROLLING_SIZE;
 }
 
-function calculateAlertStatus(reading) {
+// UPDATED - now takes the raw (unaveraged) temp and moisture too, so it
+// can apply the instant-override rule alongside the normal averaged check
+function calculateAlertStatus(reading, rawTemp, rawMoisture) {
+  // Instant override - bypasses the rolling average entirely for
+  // genuinely extreme single readings
+  if (rawTemp >= THRESHOLDS.tempInstantCritical || rawMoisture >= THRESHOLDS.moistureInstantCritical) {
+    return 2;
+  }
+
+  // Normal path - uses the smoothed rolling average to avoid false
+  // alarms from brief touch/environmental spikes
   if (reading.woundTemp >= THRESHOLDS.tempCritical || reading.moisture >= THRESHOLDS.moistureCritical) {
     return 2;
   }
@@ -102,12 +115,10 @@ function calculateAlertStatus(reading) {
   return 0;
 }
 
-// Fever check: if wound temp AND reference temp are both elevated together,
-// flag it as a possible systemic fever rather than a localised wound issue
 function checkFeverPattern(woundTemp, referenceTemp) {
   const delta = woundTemp - referenceTemp;
   if (referenceTemp >= 37.5 && delta < 1.0) {
-    return true; // both elevated together, small difference = possible fever
+    return true;
   }
   return false;
 }
@@ -130,7 +141,6 @@ function requireRole(role) {
 }
 
 // ---------- AUTH ROUTES ----------
-
 app.post('/api/login', (req, res) => {
   const { username, password } = req.body;
   const user = users.find(u => u.username === username);
@@ -163,8 +173,6 @@ app.get('/api/me', (req, res) => {
 });
 
 // ---------- PROTECTED PAGE ROUTES ----------
-// Serve the login page to everyone, but gate the actual dashboard pages
-
 app.get('/', (req, res) => {
   if (!req.session.user) {
     return res.redirect('/login.html');
@@ -192,8 +200,6 @@ app.get('/patient.html', (req, res, next) => {
 app.use(express.static('public'));
 
 // ---------- SENSOR DATA ROUTES ----------
-
-// ESP32-S3 posts new sensor readings here (no login needed - it's a device, not a person)
 app.post('/api/reading/:patientId', (req, res) => {
   const { patientId } = req.params;
   const { woundTemp, referenceTemp, moisture, spo2, heartRate, battery } = req.body;
@@ -202,22 +208,24 @@ app.post('/api/reading/:patientId', (req, res) => {
     patients[patientId] = { name: `Patient ${patientId}`, latest: {}, history: [], lastSeen: null, doctorNotes: [] };
   }
 
-  const rollingAvgTemp = updateRollingAverage(patientId, parseFloat(woundTemp));
+  const rawTemp = parseFloat(woundTemp);
+  const rawMoisture = parseInt(moisture);
+  const rollingAvgTemp = updateRollingAverage(patientId, rawTemp);
 
   const reading = {
     woundTemp: rollingAvgTemp,
-    rawTemp: parseFloat(woundTemp),
+    rawTemp: rawTemp,
     referenceTemp: parseFloat(referenceTemp),
-    moisture: parseInt(moisture),
+    moisture: rawMoisture,
     spo2: parseInt(spo2),
     heartRate: parseInt(heartRate),
     battery: parseInt(battery),
     alertStatus: 0,
-    possibleFever: checkFeverPattern(parseFloat(woundTemp), parseFloat(referenceTemp)),
+    possibleFever: checkFeverPattern(rawTemp, parseFloat(referenceTemp)),
     timestamp: new Date().toISOString()
   };
 
-  reading.alertStatus = calculateAlertStatus(reading);
+  reading.alertStatus = calculateAlertStatus(reading, rawTemp, rawMoisture);
 
   patients[patientId].latest = reading;
   patients[patientId].lastSeen = reading.timestamp;
@@ -240,7 +248,7 @@ app.post('/api/reading/:patientId', (req, res) => {
     });
   }
 
-  console.log(`[${new Date().toLocaleTimeString()}] Reading from ${patientId}: temp=${reading.woundTemp.toFixed(1)}C moisture=${reading.moisture}% status=${reading.alertStatus}`);
+  console.log(`[${new Date().toLocaleTimeString()}] Reading from ${patientId}: rawTemp=${rawTemp}C avgTemp=${reading.woundTemp.toFixed(1)}C moisture=${reading.moisture}% status=${reading.alertStatus}`);
 
   res.json({ success: true, alertStatus: reading.alertStatus });
 });
@@ -251,18 +259,14 @@ app.get('/api/patients', requireLogin, requireRole('doctor'), (req, res) => {
 
 app.get('/api/patients/:patientId', requireLogin, (req, res) => {
   const { patientId } = req.params;
-
-  // Patients can only ever fetch their own data
   if (req.session.user.role === 'patient' && req.session.user.patientId !== patientId) {
     return res.status(403).json({ error: 'Access denied' });
   }
-
   const patient = patients[patientId];
   if (!patient) return res.status(404).json({ error: 'Patient not found' });
   res.json(patient);
 });
 
-// Doctor adds a note to a patient's record
 app.post('/api/patients/:patientId/notes', requireLogin, requireRole('doctor'), (req, res) => {
   const { patientId } = req.params;
   const { note } = req.body;
@@ -275,7 +279,6 @@ app.post('/api/patients/:patientId/notes', requireLogin, requireRole('doctor'), 
   res.json({ success: true, entry });
 });
 
-// Doctor acknowledges an alert - stops it from re-triggering the same warning
 app.post('/api/patients/:patientId/acknowledge', requireLogin, requireRole('doctor'), (req, res) => {
   const { patientId } = req.params;
   if (!patients[patientId]) return res.status(404).json({ error: 'Patient not found' });
