@@ -4,7 +4,11 @@ const socket = io();
 let myPatientId = null;
 let myPatientData = null;
 
-const OFFLINE_THRESHOLD_MINUTES = 15;
+// Device (ESP32) offline threshold. Firmware sends every 15 seconds, so
+// 45 seconds (3 missed cycles) gives a little buffer for network hiccups
+// while still catching a real disconnect quickly - much faster than the
+// old 15-minute check, which was too slow to be useful for testing/demo.
+const DEVICE_OFFLINE_THRESHOLD_SECONDS = 45;
 const BATTERY_WARNING_PCT = 30;
 
 // ---------- AUTH CHECK ----------
@@ -22,7 +26,10 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
   window.location.href = '/login.html';
 });
 
-// ---------- CONNECTION STATUS ----------
+// ---------- DASHBOARD (browser <-> server) CONNECTION STATUS ----------
+// This shows whether YOUR BROWSER is connected to the server - separate
+// from whether the ESP32 device itself is sending data (see device
+// status section below).
 const connStatus = document.getElementById('conn-status');
 socket.on('connect', () => {
   connStatus.classList.add('connected');
@@ -87,20 +94,37 @@ function renderPatientView() {
 
   document.getElementById('call-doctor-box').classList.toggle('hidden', alertStatus < 2);
 
-  checkOfflineStatus();
+  checkDeviceStatus();
 }
 
-function checkOfflineStatus() {
+// ---------- DEVICE (ESP32) CONNECTION STATUS ----------
+// This is what the user actually asked for: a fast, clear indicator of
+// whether the physical ESP32 device is currently sending data - not to
+// be confused with the browser/server "Live" status above. A patient
+// could have the app open (browser connected fine) while their actual
+// wearable device has died, lost WiFi, or been switched off - this is
+// the check that catches that specific situation.
+function checkDeviceStatus() {
+  const badge = document.getElementById('device-status-badge');
   const offlineBanner = document.getElementById('offline-banner');
+
   if (!myPatientData || !myPatientData.lastSeen) {
+    badge.className = 'device-badge unknown';
+    badge.innerHTML = '<span class="dot"></span> Device: No data yet';
     offlineBanner.classList.add('hidden');
     return;
   }
-  const diffMinutes = (Date.now() - new Date(myPatientData.lastSeen).getTime()) / 60000;
-  if (diffMinutes > OFFLINE_THRESHOLD_MINUTES) {
+
+  const diffSeconds = (Date.now() - new Date(myPatientData.lastSeen).getTime()) / 1000;
+
+  if (diffSeconds > DEVICE_OFFLINE_THRESHOLD_SECONDS) {
+    badge.className = 'device-badge offline';
+    badge.innerHTML = '<span class="dot"></span> Device: Disconnected';
     document.getElementById('offline-time').textContent = formatRelativeTime(myPatientData.lastSeen);
     offlineBanner.classList.remove('hidden');
   } else {
+    badge.className = 'device-badge online';
+    badge.innerHTML = '<span class="dot"></span> Device: Connected';
     offlineBanner.classList.add('hidden');
   }
 }
@@ -112,7 +136,9 @@ function formatTime(isoString) {
 
 function formatRelativeTime(isoString) {
   const diffMs = Date.now() - new Date(isoString).getTime();
-  const diffMin = Math.floor(diffMs / 60000);
+  const diffSec = Math.floor(diffMs / 1000);
+  if (diffSec < 60) return `${diffSec} seconds ago`;
+  const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin} minutes ago`;
   const diffHr = Math.floor(diffMin / 60);
   return `${diffHr} hours ago`;
@@ -147,5 +173,7 @@ function sendBrowserNotification(alertData) {
 
 updateNotifBoxVisibility();
 
-// Refresh offline check every 30 seconds even without new data
-setInterval(checkOfflineStatus, 30000);
+// Re-check device status every 5 seconds even without new data arriving -
+// this is what makes the "Disconnected" state appear promptly once the
+// threshold passes, rather than only updating when a new reading comes in
+setInterval(checkDeviceStatus, 5000);

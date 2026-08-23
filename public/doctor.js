@@ -5,7 +5,11 @@ let currentPatients = {};
 let activeModalPatientId = null;
 let trendChart = null;
 
-const OFFLINE_THRESHOLD_MINUTES = 15; // flag device as offline if silent this long
+// Device (ESP32) offline threshold - see patient.js for full explanation.
+// Firmware sends every 15 seconds, so 45 seconds = 3 missed cycles before
+// flagging offline, which catches a real disconnect quickly without
+// false-flagging on a single delayed network request.
+const DEVICE_OFFLINE_THRESHOLD_SECONDS = 45;
 
 // ---------- AUTH CHECK ----------
 fetch('/api/me', { credentials: 'include' })
@@ -22,7 +26,7 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
   window.location.href = '/login.html';
 });
 
-// ---------- CONNECTION STATUS ----------
+// ---------- DASHBOARD (browser <-> server) CONNECTION STATUS ----------
 const connStatus = document.getElementById('conn-status');
 socket.on('connect', () => {
   connStatus.classList.add('connected');
@@ -67,6 +71,18 @@ socket.on('alert-acknowledged', (data) => {
 // ---------- SEARCH ----------
 document.getElementById('search-box').addEventListener('input', renderPatientList);
 
+// ---------- DEVICE (ESP32) STATUS CHECK ----------
+// Returns true if this specific patient's device hasn't reported in
+// longer than the threshold - i.e. their ESP32 is disconnected, dead
+// battery, out of WiFi range, or switched off. This is checked fresh
+// every render AND on a timer (see setInterval below), so a device
+// that goes silent is flagged within seconds, not minutes.
+function isDeviceOffline(lastSeen) {
+  if (!lastSeen) return true;
+  const diffSeconds = (Date.now() - new Date(lastSeen).getTime()) / 1000;
+  return diffSeconds > DEVICE_OFFLINE_THRESHOLD_SECONDS;
+}
+
 // ---------- RENDER PATIENT LIST (sorted by severity, filtered by search) ----------
 function renderPatientList() {
   const list = document.getElementById('patient-list');
@@ -80,12 +96,13 @@ function renderPatientList() {
     .filter(id => currentPatients[id].latest && Object.keys(currentPatients[id].latest).length > 0)
     .map(id => ({ id, ...currentPatients[id] }));
 
-  // Filter by search
   if (searchTerm) {
     patientArray = patientArray.filter(p => p.name.toLowerCase().includes(searchTerm));
   }
 
-  // Sort by severity (critical first), then by name
+  // Sort: offline devices don't get bumped above critical patients, but
+  // among equal severity, offline devices are worth surfacing too since
+  // "we've lost contact with this patient's device" needs attention
   patientArray.sort((a, b) => {
     const statusDiff = (b.latest.alertStatus || 0) - (a.latest.alertStatus || 0);
     if (statusDiff !== 0) return statusDiff;
@@ -98,15 +115,15 @@ function renderPatientList() {
   patientArray.forEach((patient) => {
     const status = statusNames[patient.latest.alertStatus] || 'normal';
     const statusLabel = statusLabels[patient.latest.alertStatus] || 'Stable';
-    const isOffline = checkOffline(patient.lastSeen);
+    const offline = isDeviceOffline(patient.lastSeen);
 
     const card = document.createElement('div');
-    card.className = `patient-card ${status} ${isOffline ? 'offline' : ''}`;
+    card.className = `patient-card ${status} ${offline ? 'offline' : ''}`;
     card.innerHTML = `
       <div class="patient-card-header">
         <span class="patient-name">${patient.name}</span>
         <div class="badge-row">
-          ${isOffline ? '<span class="status-pill offline">Offline</span>' : ''}
+          ${offline ? '<span class="status-pill offline">⚠ Device Offline</span>' : '<span class="status-pill device-ok">● Device OK</span>'}
           ${patient.latest.possibleFever ? '<span class="status-pill fever">Fever?</span>' : ''}
           <span class="status-pill ${status}">${statusLabel}</span>
         </div>
@@ -117,7 +134,7 @@ function renderPatientList() {
         <div>SpO2: <strong>${patient.latest.spo2 ?? '--'}%</strong></div>
         <div>HR: <strong>${patient.latest.heartRate ?? '--'} bpm</strong></div>
       </div>
-      <p class="patient-timestamp">Last seen: ${formatRelativeTime(patient.lastSeen)}</p>
+      <p class="patient-timestamp">Last reading: ${formatRelativeTime(patient.lastSeen)}</p>
     `;
     card.addEventListener('click', () => openModal(patient.id));
     list.appendChild(card);
@@ -128,17 +145,13 @@ function renderPatientList() {
   }
 }
 
-function checkOffline(lastSeen) {
-  if (!lastSeen) return true;
-  const diffMinutes = (Date.now() - new Date(lastSeen).getTime()) / 60000;
-  return diffMinutes > OFFLINE_THRESHOLD_MINUTES;
-}
-
 function formatRelativeTime(isoString) {
   if (!isoString) return 'Never';
   const diffMs = Date.now() - new Date(isoString).getTime();
-  const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) return 'Just now';
+  const diffSec = Math.floor(diffMs / 1000);
+  if (diffSec < 10) return 'Just now';
+  if (diffSec < 60) return `${diffSec} sec ago`;
+  const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin} min ago`;
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr} hr ago`;
@@ -182,6 +195,15 @@ function renderModal(patientId) {
   document.getElementById('modal-status-text').textContent = statusMessages[patient.latest.alertStatus || 0];
 
   document.getElementById('fever-flag').classList.toggle('hidden', !patient.latest.possibleFever);
+
+  const deviceOffline = isDeviceOffline(patient.lastSeen);
+  const deviceFlag = document.getElementById('modal-device-flag');
+  if (deviceFlag) {
+    deviceFlag.classList.toggle('hidden', !deviceOffline);
+    if (deviceOffline) {
+      deviceFlag.textContent = `⚠ Device has not reported since ${formatRelativeTime(patient.lastSeen)} — readings below may be stale.`;
+    }
+  }
 
   const ackBtn = document.getElementById('acknowledge-btn');
   ackBtn.style.display = patient.latest.alertStatus > 0 && !patient.acknowledged ? 'block' : 'none';
@@ -282,5 +304,7 @@ function showToast(alertData) {
   setTimeout(() => toast.remove(), 8000);
 }
 
-// Refresh offline status every 30 seconds even without new data
-setInterval(renderPatientList, 30000);
+// Refresh the whole list every 5 seconds even without new data - this is
+// what makes device "Offline" badges appear promptly once the threshold
+// passes, rather than only updating when a new reading comes in
+setInterval(renderPatientList, 5000);
