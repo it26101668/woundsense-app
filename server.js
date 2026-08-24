@@ -67,21 +67,39 @@ let patients = {
   }
 };
 
+// ---------- THRESHOLDS ----------
+// Matches the physical firmware's threshold block exactly, so the app's
+// alert status always agrees with what the device's own LEDs would show.
 const THRESHOLDS = {
-  tempWarning: 37.8,
-  tempCritical: 38.5,
-  moistureWarning: 60,
-  moistureCritical: 80,
+  tempWarning: 37.0,
+  tempCritical: 38.0,
 
-  // NEW - instant override thresholds. If a single RAW reading (not the
-  // rolling average) is this extreme, skip the averaging delay entirely
-  // and go straight to Critical. A genuinely dangerous single reading
-  // should never have to wait ~60-75 seconds for the average to catch up.
+  // Instant override - bypasses the rolling average for a genuinely
+  // extreme single raw reading, so it doesn't have to wait ~60-75
+  // seconds for the average to catch up
   tempInstantCritical: 39.5,
-  moistureInstantCritical: 95
+
+  // Moisture uses a two-sided "normal band" - too dry OR too wet is a
+  // problem, matching the physical firmware's logic exactly
+  moistureLow: 20,
+  moistureHigh: 80,
+  moistureInstantCritical: 95,   // extreme single-reading override (too wet)
+
+  // Heart rate - matches physical firmware exactly
+  hrNormalLow: 60,
+  hrNormalHigh: 100,
+  hrWarningLow: 50,
+  hrWarningHigh: 120,
+
+  // SpO2 - matches physical firmware exactly
+  spo2Warning: 94,
+  spo2Critical: 90
 };
 
 // Rolling average window per patient (in memory, resets on server restart)
+// Only applied to temperature - HR and SpO2 are evaluated directly on
+// each reading since the MAX30102 already does its own internal sample
+// averaging, and a real SpO2/HR emergency shouldn't wait on smoothing.
 const rollingWindows = {};
 const ROLLING_SIZE = 5;
 
@@ -95,24 +113,49 @@ function updateRollingAverage(patientId, newTemp) {
   return sum / ROLLING_SIZE;
 }
 
-// UPDATED - now takes the raw (unaveraged) temp and moisture too, so it
-// can apply the instant-override rule alongside the normal averaged check
-function calculateAlertStatus(reading, rawTemp, rawMoisture) {
-  // Instant override - bypasses the rolling average entirely for
-  // genuinely extreme single readings
-  if (rawTemp >= THRESHOLDS.tempInstantCritical || rawMoisture >= THRESHOLDS.moistureInstantCritical) {
-    return 2;
-  }
+// ---------- PER-SENSOR STATUS EVALUATION ----------
+// Each returns 0 (normal), 1 (warning), or 2 (critical) - mirrors the
+// physical firmware's evaluateStatuses() function exactly, so on-device
+// LEDs and the live dashboard should always agree.
 
-  // Normal path - uses the smoothed rolling average to avoid false
-  // alarms from brief touch/environmental spikes
-  if (reading.woundTemp >= THRESHOLDS.tempCritical || reading.moisture >= THRESHOLDS.moistureCritical) {
-    return 2;
-  }
-  if (reading.woundTemp >= THRESHOLDS.tempWarning || reading.moisture >= THRESHOLDS.moistureWarning) {
-    return 1;
-  }
+function evalTempStatus(avgTemp, rawTemp) {
+  if (rawTemp >= THRESHOLDS.tempInstantCritical) return 2;   // instant override
+  if (avgTemp >= THRESHOLDS.tempCritical) return 2;
+  if (avgTemp >= THRESHOLDS.tempWarning) return 1;
   return 0;
+}
+
+function evalMoistureStatus(moisture) {
+  if (moisture >= THRESHOLDS.moistureInstantCritical) return 2;   // instant override
+  const low = THRESHOLDS.moistureLow;
+  const high = THRESHOLDS.moistureHigh;
+  if (moisture < (low - 10) || moisture > (high + 10)) return 2;
+  if (moisture < low || moisture > high) return 1;
+  return 0;
+}
+
+function evalHeartRateStatus(hr) {
+  const { hrNormalLow, hrNormalHigh, hrWarningLow, hrWarningHigh } = THRESHOLDS;
+  if (hr >= hrNormalLow && hr <= hrNormalHigh) return 0;
+  if ((hr >= hrWarningLow && hr < hrNormalLow) || (hr > hrNormalHigh && hr <= hrWarningHigh)) return 1;
+  return 2;   // below hrWarningLow OR above hrWarningHigh - e.g. 300 bpm lands here
+}
+
+function evalSpo2Status(spo2) {
+  if (spo2 > 0 && spo2 <= THRESHOLDS.spo2Critical) return 2;
+  if (spo2 > 0 && spo2 <= THRESHOLDS.spo2Warning) return 1;
+  return 0;
+}
+
+// Overall = worst of all four sensors, exactly like the physical
+// firmware's overallStatus logic
+function calculateAlertStatus(reading, rawTemp) {
+  const tempStatus = evalTempStatus(reading.woundTemp, rawTemp);
+  const moistureStatus = evalMoistureStatus(reading.moisture);
+  const hrStatus = evalHeartRateStatus(reading.heartRate);
+  const spo2Status = evalSpo2Status(reading.spo2);
+
+  return Math.max(tempStatus, moistureStatus, hrStatus, spo2Status);
 }
 
 function checkFeverPattern(woundTemp, referenceTemp) {
@@ -209,14 +252,13 @@ app.post('/api/reading/:patientId', (req, res) => {
   }
 
   const rawTemp = parseFloat(woundTemp);
-  const rawMoisture = parseInt(moisture);
   const rollingAvgTemp = updateRollingAverage(patientId, rawTemp);
 
   const reading = {
     woundTemp: rollingAvgTemp,
     rawTemp: rawTemp,
     referenceTemp: parseFloat(referenceTemp),
-    moisture: rawMoisture,
+    moisture: parseInt(moisture),
     spo2: parseInt(spo2),
     heartRate: parseInt(heartRate),
     battery: parseInt(battery),
@@ -225,7 +267,7 @@ app.post('/api/reading/:patientId', (req, res) => {
     timestamp: new Date().toISOString()
   };
 
-  reading.alertStatus = calculateAlertStatus(reading, rawTemp, rawMoisture);
+  reading.alertStatus = calculateAlertStatus(reading, rawTemp);
 
   patients[patientId].latest = reading;
   patients[patientId].lastSeen = reading.timestamp;
@@ -243,12 +285,14 @@ app.post('/api/reading/:patientId', (req, res) => {
       alertStatus: reading.alertStatus,
       woundTemp: reading.woundTemp,
       moisture: reading.moisture,
+      heartRate: reading.heartRate,
+      spo2: reading.spo2,
       possibleFever: reading.possibleFever,
       timestamp: reading.timestamp
     });
   }
 
-  console.log(`[${new Date().toLocaleTimeString()}] Reading from ${patientId}: rawTemp=${rawTemp}C avgTemp=${reading.woundTemp.toFixed(1)}C moisture=${reading.moisture}% status=${reading.alertStatus}`);
+  console.log(`[${new Date().toLocaleTimeString()}] ${patientId}: temp=${reading.woundTemp.toFixed(1)}C moist=${reading.moisture}% HR=${reading.heartRate} SpO2=${reading.spo2}% -> status=${reading.alertStatus}`);
 
   res.json({ success: true, alertStatus: reading.alertStatus });
 });
